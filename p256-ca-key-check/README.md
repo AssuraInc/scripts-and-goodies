@@ -28,18 +28,20 @@ Sample output for an affected chain:
 
 ```text
 == certificate c1
-subject=CN = www.example.com
-issuer=CN = Example Issuing CA
+subject=CN=www.example.com
+issuer=C=US, O=Example CA, CN=Example Issuing CA
             Public Key Algorithm: rsaEncryption
                 Public-Key: (2048 bit)
 == certificate c2
-subject=CN = Example Issuing CA
-issuer=CN = Example Root CA
+subject=C=US, O=Example CA, CN=Example Issuing CA
+issuer=C=US, O=Example CA, CN=Example Root CA
             Public Key Algorithm: id-ecPublicKey
-                Public-Key: (256 bit)
+                Public-Key: (256 bit field, 128 bit security level)
                 ASN1 OID: prime256v1
                 NIST CURVE: P-256
 ```
+
+Older versions of OpenSSL word the `Public-Key` line differently, for example `(256 bit)`. The `ASN1 OID` and `NIST CURVE` lines are the ones to check.
 
 Servers usually do not send the root certificate, so ask your certificate provider which key type its root uses.
 
