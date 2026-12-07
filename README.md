@@ -18,4 +18,4 @@ Found a bug? Open a GitHub issue. Found a security problem in one of these scrip
 
 ## About Assura
 
-Assura, Inc. is a cybersecurity and managed security services firm. If you're an Assura client, reach out to your Virtual ISO or Concierge. Otherwise, contact us through [our website](https://www.assurainc.com).
+Assura, Inc. is a cybersecurity and managed security services firm. If you're an Assura client, reach out to your Virtual ISO or Concierge. Otherwise, contact us through [our website](https://www.assurainc.com/contact).
