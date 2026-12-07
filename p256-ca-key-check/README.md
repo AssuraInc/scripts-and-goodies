@@ -9,7 +9,7 @@ Both scripts are read-only. They change nothing on any server.
 | Script | Runs on | What it checks |
 | --- | --- | --- |
 | `ca-key-check.sh` | Linux, macOS, or Windows Subsystem for Linux, with OpenSSL | The chain any public HTTPS server actually sends, checked over the network |
-| `ca-key-check.ps1` | A Windows server running IIS, in Windows PowerShell as an administrator | Every HTTPS binding on that server, with each chain built from the server's own certificate stores |
+| `ca-key-check.ps1` | PowerShell 7 on Windows, macOS, or Linux (Windows PowerShell 5.1 also works) | Any HTTPS server over the network, or with `-LocalBindings`, every HTTPS binding on a Windows server |
 
 ## ca-key-check.sh
 
@@ -47,18 +47,38 @@ Servers usually do not send the root certificate, so ask your certificate provid
 
 ## ca-key-check.ps1
 
-> **Status:** not yet tested on a production IIS server. Run it on a non-production server first and report any problems as a GitHub issue.
+> **Status:** not yet tested on a production server. Run it somewhere non-critical first and report any problems as a GitHub issue.
 
-Run it on the IIS server in Windows PowerShell as an administrator:
+Runs in PowerShell 7 on Windows, macOS, or Linux. It also works in Windows PowerShell 5.1. It has two modes.
+
+**Check any server over the network** (any operating system):
 
 ```powershell
-Unblock-File .\ca-key-check.ps1   # only if Windows blocks a downloaded script; read it first
-.\ca-key-check.ps1
+./ca-key-check.ps1 www.example.com
+./ca-key-check.ps1 www.example.com -Port 8443
 ```
 
-Requires the IIS `WebAdministration` PowerShell module, which is installed with the IIS management tools. The script lists each HTTPS binding, every certificate in its chain (site, intermediate CAs, and root CA), and the key type of each. Any row flagged `P-256 CA key` needs a replacement certificate.
+This reports the chain your machine builds from the certificates the server sends. If the server's certificate does not validate on your machine, the script says so and still shows the chain it could build.
 
-Because it builds each chain from the server's own certificate stores, the result can differ from the chain a browser builds. Use `ca-key-check.sh` from another machine to see exactly what the server sends.
+**Check a Windows server's own HTTPS bindings** (Windows only, run as administrator):
+
+```powershell
+.\ca-key-check.ps1 -LocalBindings
+```
+
+This reads every HTTPS binding from HTTP.sys, the part of Windows that IIS uses for HTTPS, and builds each certificate's chain from the server's own certificate stores. It catches internal-only sites that a network check from outside can't reach. No IIS PowerShell module is needed.
+
+In both modes, any row flagged `P-256 CA key` needs a replacement certificate. Because the chain is built on the machine running the script, it can differ slightly from the exact chain a server sends. `ca-key-check.sh` shows exactly what the server sends.
+
+### Installing PowerShell 7
+
+- **Windows:** `winget install --id Microsoft.PowerShell --source winget`
+- **macOS** (with Homebrew): `brew install --cask powershell`
+- **Linux:** follow Microsoft's instructions for your distribution at [Install PowerShell](https://learn.microsoft.com/powershell/scripting/install/installing-powershell).
+
+Then run the script with `pwsh ./ca-key-check.ps1 www.example.com`. On macOS and Linux, you can also run `chmod +x ca-key-check.ps1` once and then run `./ca-key-check.ps1` directly.
+
+On Windows, if a downloaded script is blocked, read it first, then run `Unblock-File .\ca-key-check.ps1`.
 
 ## If a P-256 CA key turns up
 

@@ -1,16 +1,63 @@
-#Requires -RunAsAdministrator
-# SPDX-License-Identifier: MIT
-# Copyright (c) 2026 Assura, Inc.
-#
-# ca-key-check.ps1: lists the key type of every certificate in the chain
-# for each HTTPS binding on this IIS server, and flags P-256 keys that
-# belong to certificate authorities. Read-only; changes nothing.
-#
-# Run in Windows PowerShell as an administrator on the IIS server:
-#   .\ca-key-check.ps1
+#!/usr/bin/env pwsh
+<#
+.SYNOPSIS
+Lists the key type of every certificate in a TLS certificate chain and flags
+P-256 keys that belong to certificate authorities.
+
+.DESCRIPTION
+Google Chrome intends to stop trusting certificate authority keys that use the
+ECDSA P-256 curve on March 15, 2027. This script shows the key type of each
+certificate in a chain so you can tell whether a site is affected.
+
+Remote mode (Windows, macOS, or Linux): connects to a server, completes a TLS
+handshake, and reports the chain this machine builds from the certificates the
+server sends. Sends no application data.
+
+Local mode (Windows only, run as administrator): reads this server's HTTPS
+bindings from HTTP.sys, the Windows component IIS uses for HTTPS, and builds
+each certificate's chain from the local certificate stores. No IIS PowerShell
+module is needed.
+
+Read-only. Changes nothing on any system.
+
+.PARAMETER HostName
+The server name to check, for example www.example.com.
+
+.PARAMETER Port
+The TLS port to connect to. Defaults to 443.
+
+.PARAMETER LocalBindings
+Check this Windows server's own HTTPS bindings instead of a remote host.
+
+.EXAMPLE
+./ca-key-check.ps1 www.example.com
+
+.EXAMPLE
+./ca-key-check.ps1 www.example.com -Port 8443
+
+.EXAMPLE
+.\ca-key-check.ps1 -LocalBindings
+
+.NOTES
+SPDX-License-Identifier: MIT
+Copyright (c) 2026 Assura, Inc.
+#>
+[CmdletBinding(DefaultParameterSetName = 'Remote')]
+param(
+    [Parameter(Mandatory, Position = 0, ParameterSetName = 'Remote')]
+    [ValidatePattern('^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$')]
+    [string]$HostName,
+
+    [Parameter(Position = 1, ParameterSetName = 'Remote')]
+    [ValidateRange(1, 65535)]
+    [int]$Port = 443,
+
+    [Parameter(Mandatory, ParameterSetName = 'Local')]
+    [switch]$LocalBindings
+)
+
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-Import-Module WebAdministration
 
 # DER encodings of the named-curve identifiers for P-256, P-384, and P-521.
 $Curves = @{
@@ -35,36 +82,127 @@ function Get-KeyType {
     }
 }
 
-$Results = foreach ($Binding in Get-WebBinding -Protocol https) {
-    $Site = ($Binding.ItemXPath -split "'")[1]
-    if (-not $Binding.certificateHash) {
-        [pscustomobject]@{ Site = $Site; Binding = $Binding.bindingInformation; Position = '-'
-            Subject = 'No certificate hash (Central Certificate Store?); check manually'; Key = '-'; Flag = '' }
-        continue
-    }
-    $Store = if ($Binding.certificateStoreName) { $Binding.certificateStoreName } else { 'My' }
-    $Cert = Get-Item -LiteralPath "Cert:\LocalMachine\$Store\$($Binding.certificateHash)" -ErrorAction SilentlyContinue
-    if (-not $Cert) {
-        [pscustomobject]@{ Site = $Site; Binding = $Binding.bindingInformation; Position = '-'
-            Subject = "Certificate not found in LocalMachine\$Store"; Key = '-'; Flag = '' }
-        continue
-    }
-    $Chain = New-Object System.Security.Cryptography.X509Certificates.X509Chain
-    $Chain.ChainPolicy.RevocationMode = [System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck
-    [void]$Chain.Build($Cert)
-    $Count = $Chain.ChainElements.Count
-    for ($i = 0; $i -lt $Count; $i++) {
-        $C = $Chain.ChainElements[$i].Certificate
-        $Position = if ($i -eq 0) { 'Site' } elseif ($C.Subject -eq $C.Issuer) { 'Root CA' } else { 'Intermediate CA' }
-        $Key = Get-KeyType -Cert $C
+function ConvertTo-ChainReport {
+    param(
+        [string]$Target,
+        [System.Security.Cryptography.X509Certificates.X509Certificate2[]]$Certs
+    )
+    for ($i = 0; $i -lt $Certs.Count; $i++) {
+        $c = $Certs[$i]
+        $position = 'Intermediate CA'
+        if ($i -eq 0) { $position = 'Site' }
+        elseif ($c.Subject -eq $c.Issuer) { $position = 'Root CA' }
+        $key = Get-KeyType -Cert $c
+        $flag = ''
+        if ($i -gt 0 -and $key -eq 'EC P-256') { $flag = 'P-256 CA key: replace before March 15, 2027' }
         [pscustomobject]@{
-            Site     = $Site
-            Binding  = $Binding.bindingInformation
-            Position = $Position
-            Subject  = $C.Subject
-            Key      = $Key
-            Flag     = if ($i -gt 0 -and $Key -eq 'EC P-256') { 'P-256 CA key: replace before March 15, 2027' } else { '' }
+            Target   = $Target
+            Position = $position
+            Subject  = $c.Subject
+            Key      = $key
+            Flag     = $flag
         }
     }
 }
-$Results | Format-Table -AutoSize -Wrap
+
+function Get-RemoteChain {
+    param([string]$TargetHost, [int]$TargetPort)
+
+    $script:CapturedChain = $null
+    $script:PolicyErrors = $null
+
+    # Certificate validation is NOT disabled. The callback records the chain
+    # and the validation result, then returns the real result, so an untrusted
+    # certificate still fails the handshake. The chain is reported either way.
+    $callback = [System.Net.Security.RemoteCertificateValidationCallback] {
+        param($sslSender, $certificate, $chain, $sslPolicyErrors)
+        $script:PolicyErrors = $sslPolicyErrors
+        if ($null -ne $chain) {
+            $script:CapturedChain = @(foreach ($element in $chain.ChainElements) {
+                    [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($element.Certificate)
+                })
+        }
+        return ($sslPolicyErrors -eq [System.Net.Security.SslPolicyErrors]::None)
+    }
+
+    $client = [System.Net.Sockets.TcpClient]::new()
+    try {
+        if (-not $client.ConnectAsync($TargetHost, $TargetPort).Wait(10000)) {
+            throw "Timed out connecting to ${TargetHost}:$TargetPort."
+        }
+        $stream = [System.Net.Security.SslStream]::new($client.GetStream(), $false, $callback)
+        try {
+            $stream.ReadTimeout = 10000
+            $stream.WriteTimeout = 10000
+            try {
+                $stream.AuthenticateAsClient($TargetHost)
+            }
+            catch [System.Security.Authentication.AuthenticationException] {
+                if ($null -eq $script:CapturedChain) { throw }
+                Write-Warning "The certificate did not validate on this machine ($($script:PolicyErrors)). The chain below is what this machine could build."
+            }
+        }
+        finally {
+            $stream.Dispose()
+        }
+    }
+    finally {
+        $client.Dispose()
+    }
+    return $script:CapturedChain
+}
+
+function Get-LocalBindingChains {
+    if ($env:OS -ne 'Windows_NT') {
+        throw '-LocalBindings works only on Windows.'
+    }
+    $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+    if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw 'Run -LocalBindings from an administrator PowerShell prompt.'
+    }
+
+    $base = 'HKLM:\SYSTEM\CurrentControlSet\Services\HTTP\Parameters'
+    foreach ($kind in 'SslBindingInfo', 'SslSniBindingInfo', 'SslCcsBindingInfo') {
+        $path = Join-Path -Path $base -ChildPath $kind
+        if (-not (Test-Path -LiteralPath $path)) { continue }
+        foreach ($key in Get-ChildItem -LiteralPath $path) {
+            $endpoint = $key.PSChildName
+            $values = Get-ItemProperty -LiteralPath $key.PSPath
+            $hashProp = $values.PSObject.Properties['SslCertHash']
+            if ($kind -eq 'SslCcsBindingInfo' -or $null -eq $hashProp) {
+                Write-Warning "${endpoint}: uses the Central Certificate Store or has no certificate hash. Check it manually."
+                continue
+            }
+            $hash = ($hashProp.Value | ForEach-Object { $_.ToString('X2') }) -join ''
+            $storeProp = $values.PSObject.Properties['SslCertStoreName']
+            $store = 'My'
+            if ($null -ne $storeProp -and $storeProp.Value) { $store = $storeProp.Value }
+            $cert = Get-Item -LiteralPath "Cert:\LocalMachine\$store\$hash" -ErrorAction SilentlyContinue
+            if ($null -eq $cert) {
+                Write-Warning "${endpoint}: certificate $hash was not found in LocalMachine\$store."
+                continue
+            }
+            $chain = [System.Security.Cryptography.X509Certificates.X509Chain]::new()
+            try {
+                $chain.ChainPolicy.RevocationMode = [System.Security.Cryptography.X509Certificates.X509RevocationMode]::NoCheck
+                [void]$chain.Build($cert)
+                $certs = @(foreach ($element in $chain.ChainElements) { $element.Certificate })
+                ConvertTo-ChainReport -Target $endpoint -Certs $certs
+            }
+            finally {
+                $chain.Dispose()
+            }
+        }
+    }
+}
+
+if ($PSCmdlet.ParameterSetName -eq 'Local') {
+    $results = @(Get-LocalBindingChains)
+}
+else {
+    $certs = @(Get-RemoteChain -TargetHost $HostName -TargetPort $Port)
+    if ($certs.Count -eq 0) { throw "No certificate chain was received from ${HostName}:$Port." }
+    $results = @(ConvertTo-ChainReport -Target "${HostName}:$Port" -Certs $certs)
+}
+
+$results | Format-Table -AutoSize -Wrap
