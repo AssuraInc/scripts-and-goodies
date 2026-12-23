@@ -5,6 +5,7 @@ Practical scripts and small tools from [Assura, Inc.](https://www.assurainc.com)
 | Folder | What it does |
 | --- | --- |
 | [`p256-ca-key-check`](p256-ca-key-check/) | Checks whether your website's certificate chain includes a P-256 certificate authority key, which Google Chrome intends to stop trusting on March 15, 2027 |
+| [`trustero/receptors/microsoft`](trustero/receptors/microsoft/) | For [Trustero](https://www.trustero.com) customers: registers the Microsoft Entra ID apps for Trustero's SharePoint and Azure receptors, manages their permissions, and grants, audits, and removes the SharePoint receptor's access to folders |
 
 Each folder has its own README with requirements and usage.
 
